@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.css'
 
 type game_state_t = {
@@ -56,8 +56,24 @@ type paratrooper_t = {
   isOnGround: boolean
 }
 
+type touch_input_t = {
+  isLeftPressed: boolean
+  isRightPressed: boolean
+  isFireQueued: boolean
+}
+
+type canvas_size_t = {
+  width: number
+  height: number
+}
+
 function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const touchInputRef = useRef<touch_input_t>({
+    isLeftPressed: false,
+    isRightPressed: false,
+    isFireQueued: false,
+  })
   const [restartSeed, setRestartSeed] = useState(0)
   const [gameState, setGameState] = useState<game_state_t>({
     elapsedSec: 0,
@@ -73,8 +89,37 @@ function App() {
     activeParatroopers: 0,
     groundParatroopers: 0,
   })
+  const [canvasSize, setCanvasSize] = useState<canvas_size_t>(() => ({
+    width: Math.max(320, window.innerWidth),
+    height: Math.max(240, window.innerHeight),
+  }))
 
-  const canvasSize = useMemo(() => ({ width: 960, height: 540 }), [])
+  const setTouchTurnPressed = (direction: 'left' | 'right', isPressed: boolean) => {
+    if (direction === 'left') {
+      touchInputRef.current.isLeftPressed = isPressed
+      return
+    }
+
+    touchInputRef.current.isRightPressed = isPressed
+  }
+
+  const queueTouchFire = () => {
+    touchInputRef.current.isFireQueued = true
+  }
+
+  useEffect(() => {
+    const updateCanvasSize = () => {
+      setCanvasSize({
+        width: Math.max(320, window.innerWidth),
+        height: Math.max(240, window.innerHeight),
+      })
+    }
+
+    window.addEventListener('resize', updateCanvasSize)
+    return () => {
+      window.removeEventListener('resize', updateCanvasSize)
+    }
+  }, [])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -130,7 +175,7 @@ function App() {
     const groundAdvanceSpeedPxPerSec = 46
     const invasionGroundCountThreshold = 10
     const cannonDangerRadius = 18
-    const restartDelayAfterGameOverSec = 5
+    const restartDelayAfterGameOverSec = 3
     const cannonDebrisMinCount = 26
     const cannonDebrisMaxCount = 40
 
@@ -216,7 +261,48 @@ function App() {
       }
     }
 
+    const tryEnterFullscreenLandscape = () => {
+      const rootElement = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void>
+        msRequestFullscreen?: () => Promise<void>
+      }
+
+      const isAlreadyFullscreen = Boolean(document.fullscreenElement)
+      if (!isAlreadyFullscreen) {
+        const requestFullscreenFn =
+          rootElement.requestFullscreen || rootElement.webkitRequestFullscreen || rootElement.msRequestFullscreen
+        Promise.resolve(requestFullscreenFn?.call(rootElement)).catch(() => undefined)
+      }
+
+      const orientationApi = screen.orientation as ScreenOrientation & {
+        lock?: (orientation: OrientationLockType) => Promise<void>
+      }
+      Promise.resolve(orientationApi.lock?.('landscape')).catch(() => undefined)
+    }
+
+    const fireProjectile = () => {
+      if (isGameOver) {
+        return
+      }
+
+      const cannonBaseX = canvas.width / 2
+      const cannonBaseY = horizonY + 18
+      const barrelLength = 84
+      const angleRad = (cannonAngleDeg * Math.PI) / 180
+      const barrelX = Math.sin(angleRad) * barrelLength
+      const barrelY = -Math.cos(angleRad) * barrelLength
+
+      projectiles.push({
+        x: cannonBaseX + barrelX,
+        y: cannonBaseY + barrelY,
+        velocityX: Math.sin(angleRad) * projectileSpeedPxPerSec,
+        velocityY: -Math.cos(angleRad) * projectileSpeedPxPerSec,
+      })
+    }
+
     const onKeyDown = (event: KeyboardEvent) => {
+      tryEnterFullscreenLandscape()
+
       if (isGameOver) {
         if (cannonExplosionAgeSec >= restartDelayAfterGameOverSec) {
           setRestartSeed((oldSeed) => oldSeed + 1)
@@ -238,20 +324,7 @@ function App() {
       if (event.code === 'Space' && !isSpacePressed) {
         isSpacePressed = true
         event.preventDefault()
-
-        const cannonBaseX = canvas.width / 2
-        const cannonBaseY = horizonY + 18
-        const barrelLength = 84
-        const angleRad = (cannonAngleDeg * Math.PI) / 180
-        const barrelX = Math.sin(angleRad) * barrelLength
-        const barrelY = -Math.cos(angleRad) * barrelLength
-
-        projectiles.push({
-          x: cannonBaseX + barrelX,
-          y: cannonBaseY + barrelY,
-          velocityX: Math.sin(angleRad) * projectileSpeedPxPerSec,
-          velocityY: -Math.cos(angleRad) * projectileSpeedPxPerSec,
-        })
+        fireProjectile()
       }
     }
 
@@ -272,8 +345,23 @@ function App() {
       }
     }
 
+    const onPointerDown = (event: PointerEvent) => {
+      tryEnterFullscreenLandscape()
+
+      if (!isGameOver) {
+        return
+      }
+
+      if (cannonExplosionAgeSec >= restartDelayAfterGameOverSec) {
+        setRestartSeed((oldSeed) => oldSeed + 1)
+      }
+      event.preventDefault()
+    }
+
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('pointerdown', onPointerDown)
+    tryEnterFullscreenLandscape()
 
     const draw = (timeMs: number) => {
       if (!isRunning) {
@@ -291,10 +379,18 @@ function App() {
         cannonExplosionAgeSec += deltaSec
       }
 
+      if (!isGameOver && touchInputRef.current.isFireQueued) {
+        fireProjectile()
+      }
+      touchInputRef.current.isFireQueued = false
+
       const currentPlaneLimit = Math.min(maxPlanesOnScreen, minPlanesOnScreen + Math.floor(elapsedSec / 60))
       const difficultyLevel = currentPlaneLimit - minPlanesOnScreen + 1
 
-      const turnDirection = isGameOver ? 0 : Number(isArrowRightPressed) - Number(isArrowLeftPressed)
+      const touchTurnDirection =
+        Number(touchInputRef.current.isRightPressed) - Number(touchInputRef.current.isLeftPressed)
+      const rawTurnDirection = Number(isArrowRightPressed) - Number(isArrowLeftPressed) + touchTurnDirection
+      const turnDirection = isGameOver ? 0 : Math.sign(rawTurnDirection)
       cannonAngleDeg = clamp(
         cannonAngleDeg + turnDirection * cannonTurnSpeedDegPerSec * deltaSec,
         minCannonAngleDeg,
@@ -753,6 +849,10 @@ function App() {
       cancelAnimationFrame(rafId)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('pointerdown', onPointerDown)
+      touchInputRef.current.isLeftPressed = false
+      touchInputRef.current.isRightPressed = false
+      touchInputRef.current.isFireQueued = false
       setGameState((oldState) => ({
         ...oldState,
         isRunning: false,
@@ -771,9 +871,15 @@ function App() {
 
   return (
     <main className="app-shell">
-      <header className="top-bar">
-        <h1>Paratrooper Game</h1>
-        <div className="hud">
+      <section className="arena">
+        <canvas
+          ref={canvasRef}
+          width={canvasSize.width}
+          height={canvasSize.height}
+          role="img"
+          aria-label="Game canvas"
+        />
+        <div className="hud-overlay">
           <span>
             State: {gameState.isRunning ? (gameState.isGameOver ? 'game over' : 'running') : 'stopped'}
           </span>
@@ -789,21 +895,54 @@ function App() {
           <span>Paratroopers: {gameState.activeParatroopers}</span>
           <span>Ground: {gameState.groundParatroopers}</span>
         </div>
-      </header>
-
-      <section className="arena">
-        <canvas
-          ref={canvasRef}
-          width={canvasSize.width}
-          height={canvasSize.height}
-          role="img"
-          aria-label="Game canvas"
-        />
+        <section className="touch-controls" aria-label="Touch controls">
+          <button
+            type="button"
+            className="touch-btn"
+            aria-label="Turn left"
+            onPointerDown={(event) => {
+              event.preventDefault()
+              setTouchTurnPressed('left', true)
+            }}
+            onPointerUp={(event) => {
+              event.preventDefault()
+              setTouchTurnPressed('left', false)
+            }}
+            onPointerCancel={() => setTouchTurnPressed('left', false)}
+            onPointerLeave={() => setTouchTurnPressed('left', false)}
+          >
+            Left
+          </button>
+          <button
+            type="button"
+            className="touch-btn"
+            aria-label="Turn right"
+            onPointerDown={(event) => {
+              event.preventDefault()
+              setTouchTurnPressed('right', true)
+            }}
+            onPointerUp={(event) => {
+              event.preventDefault()
+              setTouchTurnPressed('right', false)
+            }}
+            onPointerCancel={() => setTouchTurnPressed('right', false)}
+            onPointerLeave={() => setTouchTurnPressed('right', false)}
+          >
+            Right
+          </button>
+          <button
+            type="button"
+            className="touch-btn touch-btn-fire"
+            aria-label="Fire"
+            onPointerDown={(event) => {
+              event.preventDefault()
+              queueTouchFire()
+            }}
+          >
+            Fire
+          </button>
+        </section>
       </section>
-
-      <footer className="help-text">
-        Controls: ArrowLeft/ArrowRight + Space. Cannon range: -90 (left) to +90 (right), 0 is up.
-      </footer>
     </main>
   )
 }
